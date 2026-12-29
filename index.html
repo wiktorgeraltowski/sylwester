@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Wejściówki – sylwester</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #14131c; color: #f3f0e8; font: 17px/1.5 system-ui, sans-serif; }
+  main { max-width: 460px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; }
+  p { margin: 0 0 16px; color: #c3bfcd; }
+  label { display: block; margin: 14px 0 4px; font-weight: 600; }
+  input, select, button { width: 100%; font: inherit; padding: 12px; border-radius: 8px; }
+  input, select { background: #211f2d; color: inherit; border: 1px solid #55516a; }
+  button { margin-top: 22px; border: 0; background: #f4c04e; color: #1b1608; font-weight: 700; cursor: pointer; }
+  button.quiet { background: #2d2a3c; color: #f3f0e8; }
+  :focus-visible { outline: 3px solid #8fc7ff; outline-offset: 2px; }
+  details { margin-top: 18px; } summary { cursor: pointer; }
+  #status { font-size: 20px; font-weight: 700; color: #f3f0e8; }
+  ol { padding-left: 22px; color: #c3bfcd; } a { color: #f4c04e; }
+  code { overflow-wrap: anywhere; color: #f3f0e8; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <form id="form">
+    <h1>Wejściówka na sylwestra</h1>
+    <p>Wpisz swoje dane. Gdy pojawią się wejściówki, otworzy się Twoje wypełnione zamówienie. Ostatni przycisk klikasz samodzielnie.</p>
+    <label for="ticket">Wejściówka</label>
+    <select id="ticket" required><option value="">Wybierz</option><option value="womens">Damska</option><option value="mens">Męska</option></select>
+    <label for="first_name">Imię</label><input id="first_name" autocomplete="given-name" required>
+    <label for="last_name">Nazwisko</label><input id="last_name" autocomplete="family-name" required>
+    <label for="email">E-mail (tu przyjdzie potwierdzenie)</label><input id="email" type="email" autocomplete="email" required>
+    <details><summary>Adres (już wpisany, nie trzeba zmieniać)</summary>
+      <label for="address1">Ulica</label><input id="address1" value="Sylwestrowa 1" autocomplete="off">
+      <label for="city">Miasto</label><input id="city" value="Warszawa" autocomplete="off">
+      <label for="zip">Kod pocztowy</label><input id="zip" value="04-954" autocomplete="off">
+    </details>
+    <button>Zapisz i czekaj na wejściówki</button>
+    <p style="margin-top:16px">Dane zostają na tym urządzeniu. Do sklepu trafią dopiero po otwarciu zamówienia. Jedna osoba = jedna wejściówka.</p>
+  </form>
+  <section id="waiting" hidden>
+    <h1>Zostaw tę stronę otwartą</h1>
+    <p id="status" role="status">Łączenie…</p>
+    <p>Włącz dźwięk i nie blokuj ekranu.</p>
+    <h2>Powiadomienia przy zablokowanym telefonie</h2>
+    <ol>
+      <li>Zainstaluj darmową aplikację <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a>.</li>
+      <li>Dodaj w niej temat: <code id="topic"></code></li>
+      <li>Gdy przyjdzie powiadomienie, kliknij je.</li>
+    </ol>
+    <button id="open" type="button">Otwórz moje zamówienie teraz</button>
+    <button id="edit" type="button" class="quiet">Zmień dane</button>
+  </section>
+</main>
+<script>
+const TOPIC = "sylwester-bc6ec0790039";
+const STORE = "https://wbesga-b0.myshopify.com";
+const VARIANTS = { mens: "60226510291208", womens: "60226421555464" };
+const FIELDS = ["ticket", "first_name", "last_name", "email", "address1", "city", "zip"];
+const $ = id => document.getElementById(id);
+let saved = null, source = null, audio = null, opened = false, since = 0, retry = 0;
+try { saved = JSON.parse(localStorage.getItem("buyer")); } catch {}
+
+function link(b) {
+  const q = new URLSearchParams({ "checkout[email]": b.email });
+  for (const k of ["first_name", "last_name", "address1", "city", "zip"]) q.set(`checkout[shipping_address][${k}]`, b[k]);
+  q.set("checkout[shipping_address][country]", "PL");
+  return `${STORE}/cart/${VARIANTS[b.ticket]}:1?${q}`;
+}
+function beep() {
+  if (!audio) return;
+  for (let i = 0; i < 6; i++) {
+    const o = audio.createOscillator(), t = audio.currentTime + i * 0.3;
+    o.frequency.value = i % 2 ? 660 : 880; o.connect(audio.destination); o.start(t); o.stop(t + 0.2);
+  }
+}
+function popup(title) {
+  // Some phones do not allow this from a page; the ntfy app covers them.
+  try { if (window.Notification && Notification.permission === "granted") new Notification(title); } catch {}
+}
+async function keepAwake() { try { await navigator.wakeLock.request("screen"); } catch {} }
+function wait() {
+  $("form").hidden = true; $("waiting").hidden = false;
+  $("topic").textContent = `${TOPIC}-${saved.ticket}`;
+  since = Math.floor(Date.now() / 1000);
+  keepAwake(); connect();
+}
+function connect() {
+  clearTimeout(retry);
+  if (source) source.close();
+  // "since" replays anything sent while this device was offline or asleep.
+  source = new EventSource(`https://ntfy.sh/${TOPIC}-${saved.ticket}/sse?since=${since}`);
+  source.onopen = () => $("status").textContent = "Czekam na wejściówki…";
+  source.onerror = () => {
+    $("status").textContent = "Brak połączenia, próbuję ponownie…";
+    clearTimeout(retry); retry = setTimeout(connect, 3000 + Math.random() * 2000);
+  };
+  source.onmessage = event => {
+    const message = JSON.parse(event.data), tags = message.tags || [];
+    since = message.id;
+    if (tags.includes("test")) { $("status").textContent = "Test działa! Czekam na wejściówki…"; beep(); popup("Test działa"); }
+    if (tags.includes("restock") && !opened) {
+      opened = true;
+      $("status").textContent = "Są wejściówki! Otwieram zamówienie…";
+      beep(); popup("Są wejściówki!"); location.assign(link(saved));
+    }
+  };
+}
+$("form").onsubmit = event => {
+  event.preventDefault();
+  saved = Object.fromEntries(FIELDS.map(f => [f, $(f).value.trim()]));
+  try { localStorage.setItem("buyer", JSON.stringify(saved)); } catch {}
+  try { audio = audio || new AudioContext(); audio.resume(); } catch {}
+  try { if (window.Notification) Notification.requestPermission(); } catch {}
+  opened = false; wait();
+};
+$("open").onclick = () => location.assign(link(saved));
+$("edit").onclick = () => { clearTimeout(retry); source.close(); $("waiting").hidden = true; $("form").hidden = false; };
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("waiting").hidden) { keepAwake(); connect(); } });
+addEventListener("online", () => { if (!$("waiting").hidden) connect(); });
+function go() { if (location.hash === "#go" && saved) { history.replaceState(null, "", location.pathname); location.assign(link(saved)); } }
+if (saved) FIELDS.forEach(f => { if (saved[f]) $(f).value = saved[f]; });
+addEventListener("hashchange", go); go();
+</script>
+</body>
+</html>
