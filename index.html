@@ -30,7 +30,7 @@
 <main>
   <form id="form">
     <h1>Wejściówka na sylwestra</h1>
-    <p>Wpisz swoje dane. Gdy pojawią się wejściówki, otworzy się Twoje wypełnione zamówienie. Ostatni przycisk klikasz samodzielnie.</p>
+    <p>Wpisz dane i kliknij żółty przycisk. Niczego nie musisz instalować. Jeśli przeglądarka zapyta o powiadomienia, kliknij „Zezwól”.</p>
     <label for="ticket">Wejściówka</label>
     <select id="ticket" required><option value="">Wybierz</option><option value="womens">Damska</option><option value="mens">Męska</option></select>
     <label for="first_name">Imię</label><input id="first_name" autocomplete="given-name" required>
@@ -45,17 +45,27 @@
     <p style="margin-top:16px">Dane zostają na tym urządzeniu. Do sklepu trafią dopiero po otwarciu zamówienia. Jedna osoba = jedna wejściówka.</p>
   </form>
   <section id="waiting" hidden>
-    <h1>Zostaw tę stronę otwartą</h1>
+    <h1 id="title">Gotowe! Zostaw tę stronę otwartą</h1>
     <p id="status" role="status">Łączenie…</p>
-    <p>Włącz dźwięk i nie blokuj ekranu.</p>
-    <h2>Powiadomienia przy zablokowanym telefonie</h2>
-    <ol>
-      <li>Zainstaluj darmową aplikację <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a>.</li>
-      <li>Dodaj w niej temat: <code id="topic"></code></li>
-      <li>Gdy przyjdzie powiadomienie, kliknij je.</li>
-    </ol>
-    <button id="open" type="button">Otwórz moje zamówienie teraz</button>
+    <div id="tips">
+      <ol>
+        <li>Włącz głośniki i kliknij „Sprawdź dźwięk”.</li>
+        <li>Nie zamykaj tego okna, nie minimalizuj go i nie usypiaj komputera.</li>
+        <li>Gdy pojawią się wejściówki, zamówienie otworzy się samo. Sprawdź dane i od razu kliknij ostatni przycisk.</li>
+      </ol>
+      <p id="blocked" hidden>Powiadomienia są wyłączone. Strona i tak zadziała, ale miej ją na wierzchu.</p>
+      <button id="check" type="button">Sprawdź dźwięk</button>
+    </div>
+    <button id="open" type="button" class="quiet">Otwórz moje zamówienie ręcznie</button>
     <button id="edit" type="button" class="quiet">Zmień dane</button>
+    <details><summary>Chcę też powiadomienie na telefon (opcjonalne)</summary>
+      <ol>
+        <li>Na telefonie otwórz tę samą stronę i wpisz swoje dane.</li>
+        <li>Zainstaluj darmową aplikację ntfy ze sklepu z aplikacjami.</li>
+        <li>Dodaj w niej temat: <code id="topic"></code></li>
+        <li>Gdy przyjdzie powiadomienie, kliknij je.</li>
+      </ol>
+    </details>
   </section>
 </main>
 <script>
@@ -82,14 +92,19 @@ function beep() {
 }
 function popup(title) {
   // Some phones do not allow this from a page; the ntfy app covers them.
-  try { if (window.Notification && Notification.permission === "granted") new Notification(title); } catch {}
+  try { if (window.Notification && Notification.permission === "granted") {
+    const n = new Notification(title, { requireInteraction: true });
+    n.onclick = () => { window.focus(); n.close(); };
+  } } catch {}
 }
 async function keepAwake() { try { await navigator.wakeLock.request("screen"); } catch {} }
-function wait() {
+function setWaiting(time) { try { time ? localStorage.setItem("waiting", time) : localStorage.removeItem("waiting"); } catch {} }
+function showBlocked() { $("blocked").hidden = !window.Notification || Notification.permission === "granted"; }
+function wait(start) {
   $("form").hidden = true; $("waiting").hidden = false;
   $("topic").textContent = `${TOPIC}-${saved.ticket}`;
-  since = Math.floor(Date.now() / 1000);
-  keepAwake(); connect();
+  since = start || Math.floor(Date.now() / 1000);
+  setWaiting(since); showBlocked(); keepAwake(); connect();
 }
 function connect() {
   clearTimeout(retry);
@@ -105,9 +120,10 @@ function connect() {
     const message = JSON.parse(event.data), tags = message.tags || [];
     since = message.id;
     if (tags.includes("test")) { $("status").textContent = "Test działa! Czekam na wejściówki…"; beep(); popup("Test działa"); }
-    if (tags.includes("restock") && !opened) {
-      opened = true;
-      $("status").textContent = "Są wejściówki! Otwieram zamówienie…";
+    if (tags.includes("restock") && !opened && Date.now() / 1000 - message.time < 900) {
+      opened = true; setWaiting(0);
+      $("title").textContent = "Są wejściówki!"; $("tips").hidden = true;
+      $("status").textContent = "Otwieram Twoje zamówienie…";
       beep(); popup("Są wejściówki!"); location.assign(link(saved));
     }
   };
@@ -117,16 +133,23 @@ $("form").onsubmit = event => {
   saved = Object.fromEntries(FIELDS.map(f => [f, $(f).value.trim()]));
   try { localStorage.setItem("buyer", JSON.stringify(saved)); } catch {}
   try { audio = audio || new AudioContext(); audio.resume(); } catch {}
-  try { if (window.Notification) Notification.requestPermission(); } catch {}
-  opened = false; wait();
+  try { if (window.Notification) Notification.requestPermission().then(showBlocked); } catch {}
+  opened = false; $("title").textContent = "Gotowe! Zostaw tę stronę otwartą"; $("tips").hidden = false; wait();
+};
+$("check").onclick = () => {
+  try { audio = audio || new AudioContext(); audio.resume(); } catch {}
+  beep(); popup("Test działa"); $("check").textContent = "Słychać? Gotowe! (kliknij, aby powtórzyć)";
 };
 $("open").onclick = () => location.assign(link(saved));
-$("edit").onclick = () => { clearTimeout(retry); source.close(); $("waiting").hidden = true; $("form").hidden = false; };
+$("edit").onclick = () => { clearTimeout(retry); source.close(); setWaiting(0); $("waiting").hidden = true; $("form").hidden = false; };
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("waiting").hidden) { keepAwake(); connect(); } });
 addEventListener("online", () => { if (!$("waiting").hidden) connect(); });
 function go() { if (location.hash === "#go" && saved) { history.replaceState(null, "", location.pathname); location.assign(link(saved)); } }
 if (saved) FIELDS.forEach(f => { if (saved[f]) $(f).value = saved[f]; });
-addEventListener("hashchange", go); go();
+addEventListener("hashchange", go);
+// Carry on waiting if the browser reloaded the page by itself.
+const resumeFrom = Number(localStorage.getItem("waiting"));
+if (location.hash === "#go") go(); else if (saved && resumeFrom) wait(resumeFrom);
 </script>
 </body>
 </html>
